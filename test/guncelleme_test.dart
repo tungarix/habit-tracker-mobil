@@ -14,16 +14,17 @@ import 'package:aktenak_habit_tracker/platform/guncelleme/saf.dart';
 import 'package:aktenak_habit_tracker/platform/guncelleme/ayarlar.dart';
 import 'package:aktenak_habit_tracker/platform/guncelleme/sha256.dart';
 
-const depo = 'tungarix/habit-tracker-mobil';
+const depo = 'Aktenak/habit-tracker-mobil';
+const eskiDepo = 'tungarix/habit-tracker-mobil';
 final yeniApk = Uint8List.fromList(List.generate(13000, (i) => (i * 31 + 7) % 256));
 
-Map<String, Object?> release({Map<String, Object?> degis = const {}, String surum = '0.4.0'}) {
-  const taban = 'https://github.com/tungarix/habit-tracker-mobil/releases/download';
+Map<String, Object?> release({Map<String, Object?> degis = const {}, String surum = '0.4.0', String hedefDepo = depo}) {
+  final taban = 'https://github.com/$hedefDepo/releases/download';
   return {
     'tag_name': 'v$surum',
     'draft': false,
     'prerelease': false,
-    'html_url': 'https://github.com/tungarix/habit-tracker-mobil/releases/tag/v$surum',
+    'html_url': 'https://github.com/$hedefDepo/releases/tag/v$surum',
     'assets': <Object?>[
       <String, Object?>{'name': 'Habit-Tracker-$surum.apk', 'size': 58000000, 'browser_download_url': '$taban/v$surum/Habit-Tracker-$surum.apk'},
       <String, Object?>{'name': 'SHA256SUMS.txt', 'size': 90, 'browser_download_url': '$taban/v$surum/SHA256SUMS.txt'},
@@ -82,10 +83,12 @@ void main() {
   });
 
   group('release çözümleme', () {
-    test('geçerli release çözülür', () {
-      final y = yayinCoz(release(), depo)!;
+    test('geçerli release çözülür (birincil ve yedek depo); bozuk sayfa adresi eski depoya düşer', () {
+      final y = yayinCoz(release(), depo, eskiDepo: eskiDepo)!;
       expect((y.surum, y.apkBoyut, y.apkAdi), ('0.4.0', 58000000, 'Habit-Tracker-0.4.0.apk'));
       expect(y.apkUrl, endsWith('/Habit-Tracker-0.4.0.apk'));
+      final yedek = yayinCoz(release(hedefDepo: eskiDepo, degis: {'html_url': 'https://evil.example/x'}), depo, eskiDepo: eskiDepo)!;
+      expect(yedek.sayfaUrl, 'https://github.com/$eskiDepo/releases');
     });
 
     test('taslak, ön sürüm, kararlı olmayan etiket, eksik varlık teklif edilmez', () {
@@ -129,11 +132,11 @@ void main() {
       for (final u in kotuler) {
         final r = release();
         ((r['assets']! as List)[0] as Map)['browser_download_url'] = u;
-        expect(yayinCoz(r, depo), isNull, reason: u);
+        expect(yayinCoz(r, depo, eskiDepo: eskiDepo), isNull, reason: u);
       }
       final r = release();
       ((r['assets']! as List)[0] as Map)['browser_download_url'] = 'https://objects.githubusercontent.com/x/Habit-Tracker-0.4.0.apk';
-      expect(yayinCoz(r, depo), isNotNull);
+      expect(yayinCoz(r, depo, eskiDepo: eskiDepo), isNotNull);
     });
 
     test('aynı adlı ikinci varlık yok sayılır (ilk eşleşme)', () {
@@ -184,6 +187,7 @@ void main() {
     late HttpServer sunucu;
     late List<(String, Map<String, String>)> istekler;
     var durum = 200;
+    var durumlar = <String, int>{};
     Uint8List? apkGovde;
     var apkKes = false;
     var sonsuz = false;
@@ -209,6 +213,7 @@ void main() {
     setUp(() async {
       istekler = [];
       durum = 200;
+      durumlar = {};
       apkGovde = null;
       apkKes = false;
       sonsuz = false;
@@ -225,8 +230,9 @@ void main() {
         final y = r.response;
         final yol = r.uri.path;
         if (yol.endsWith('/releases/latest')) {
-          if (durum != 200) {
-            y.statusCode = durum;
+          final d = durumlar[yol] ?? durum;
+          if (d != 200) {
+            y.statusCode = d;
           } else if (basliklar['if-none-match'] == etag) {
             y.statusCode = 304;
           } else {
@@ -278,7 +284,7 @@ void main() {
 
     tearDown(() async => sunucu.close(force: true));
 
-    Ag ag() => Ag(depo: depo, surum: '0.3.0', apiTaban: adres(), ekSunucular: {'127.0.0.1'}, zamanAsimi: const Duration(seconds: 5));
+    Ag ag() => Ag(depo: depo, eskiDepo: eskiDepo, surum: '0.3.0', apiTaban: adres(), ekSunucular: {'127.0.0.1'}, zamanAsimi: const Duration(seconds: 5));
 
     Future<Directory> gecici() async {
       final d = await Directory.systemTemp.createTemp('habit_gunc');
@@ -312,6 +318,22 @@ void main() {
       final (_, _, e) = await a.sonYayin();
       final (s, y, e2) = await a.sonYayin(e);
       expect((s, y, e2), ('degismedi', null, e));
+    });
+
+    test('birincil depo 404 verince yedek depoya düşüp release bulur', () async {
+      durumlar['/repos/$depo/releases/latest'] = 404;
+      final (s, y, e) = await ag().sonYayin();
+      expect((s, y?.surum, e), ('yeni', '0.4.0', '"v1"'));
+      expect(istekler.map((i) => i.$1).toList(), ['/repos/$depo/releases/latest', '/repos/$eskiDepo/releases/latest']);
+    });
+
+    test('birincil depo 500 ya da 403 verince yedek depoya düşmez', () async {
+      for (final (kod, hataKodu) in [(500, 'ag_hatasi'), (403, 'limit')]) {
+        istekler.clear();
+        durumlar['/repos/$depo/releases/latest'] = kod;
+        await expectLater(ag().sonYayin(), throwsA(isA<GuncellemeHatasi>().having((e) => e.kod, 'kod', hataKodu)));
+        expect(istekler.map((i) => i.$1).toList(), ['/repos/$depo/releases/latest']);
+      }
     });
 
     test('404 teklif yok; 403/429 limit; 500 ağ hatası; bozuk JSON; dev gövde', () async {
@@ -512,6 +534,9 @@ void main() {
         'https://github.com/tungarix/habit-tracker-mobil/releases/%2e%2e/%2e%2e/evil',
         'https://github.com/tungarix/habit-tracker-mobil/releases/a%2Fb',
         'https://github.com:8443/tungarix/habit-tracker-mobil/releases/download/v1/Habit-Tracker-0.4.0.apk',
+        'https://github.com/evil/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
+        'https://github.com/aktenak-evil/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
+        'https://github.com/Aktenak/habit-tracker-mobilx/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
         'https://api.github.com/x y',
         'https://api.github.com/x\r\nX: y',
         ' https://api.github.com/x',
@@ -519,18 +544,22 @@ void main() {
         'https://api.github.com/ı',
       ];
       for (final u in kotuler) {
-        expect(adresUygun(u, depo, const {}), isFalse, reason: u);
+        expect(adresUygun(u, depo, const {}, eskiDepo: eskiDepo), isFalse, reason: u);
       }
     });
 
     test('meşru adresler kabul edilir', () {
       for (final u in [
+        'https://api.github.com/repos/Aktenak/habit-tracker-mobil/releases/latest',
         'https://api.github.com/repos/tungarix/habit-tracker-mobil/releases/latest',
+        'https://github.com/Aktenak/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
         'https://github.com/tungarix/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
+        'https://github.com/aktenak/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
+        'https://github.com:443/Aktenak/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
         'https://github.com:443/tungarix/habit-tracker-mobil/releases/download/v0.4.0/Habit-Tracker-0.4.0.apk',
         'https://objects.githubusercontent.com/github-production-release-asset/1/2?X-Amz=abc&response-content-disposition=attachment',
       ]) {
-        expect(adresUygun(u, depo, const {}), isTrue, reason: u);
+        expect(adresUygun(u, depo, const {}, eskiDepo: eskiDepo), isTrue, reason: u);
       }
     });
   });

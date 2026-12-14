@@ -59,9 +59,9 @@ class Yayin {
   }
 }
 
-/// https + izinli sunucu; github.com'da yol bu deponun release'i olmalı.
+/// https + izinli sunucu; github.com'da yol kabul edilen depolardan birinin release'i olmalı.
 /// [ekSunucular] yalnız testler içindir (yerel sahte sunucu, http de olur); üretimde boş.
-bool adresUygun(Object? url, String depo, Set<String> ekSunucular) {
+bool adresUygun(Object? url, String depo, Set<String> ekSunucular, {String? eskiDepo}) {
   // Boşluk/kontrol karakteri/ters eğik çizgi/ASCII dışı: ayrıştırıcılar farklı yorumlayabilir.
   if (url is! String || url.runes.any((r) => r > 126 || r <= 32 || r == 0x5c)) return false;
   final Uri u;
@@ -76,14 +76,18 @@ bool adresUygun(Object? url, String depo, Set<String> ekSunucular) {
   if (u.hasPort && u.port != 443) return false;
   final yol = u.path.toLowerCase();
   if (u.pathSegments.contains('..') || yol.contains('%2e') || yol.contains('%5c') || yol.contains('%2f')) return false;
-  if (sunucu == 'github.com') return u.path.startsWith('/$depo/releases/');
+  if (sunucu == 'github.com') {
+    // GitHub sahip ve depo adları büyük/küçük harfe duyarsızdır.
+    if (yol.startsWith('/${depo.toLowerCase()}/releases/')) return true;
+    return eskiDepo != null && eskiDepo.isNotEmpty && yol.startsWith('/${eskiDepo.toLowerCase()}/releases/');
+  }
   return true;
 }
 
 /// `releases/latest` JSON'unu doğrular; uygun değilse null (sessizce teklif yok).
 /// Reddedilenler: sözlük olmayan gövde, taslak/ön sürüm, düz X.Y.Z olmayan etiket, beklenen adlı
 /// APK (`Habit-Tracker-<sürüm>.apk`) ya da `SHA256SUMS.txt` eksikliği, sıfır/aşırı büyük boyut, izinsiz adres.
-Yayin? yayinCoz(Object? veri, String depo, {Set<String> ekSunucular = const {}}) {
+Yayin? yayinCoz(Object? veri, String depo, {Set<String> ekSunucular = const {}, String? eskiDepo}) {
   if (veri is! Map || veri['draft'] == true || veri['prerelease'] == true) return null;
   final sayi = surumCoz(veri['tag_name']);
   if (sayi == null) return null;
@@ -102,14 +106,16 @@ Yayin? yayinCoz(Object? veri, String depo, {Set<String> ekSunucular = const {}})
   final boyut = apk['size'];
   if (boyut is! int || boyut <= 0 || boyut > apkEnFazlaBayt) return null;
   final apkUrl = apk['browser_download_url'], ozetUrl = ozet['browser_download_url'];
-  if (!adresUygun(apkUrl, depo, ekSunucular) || !adresUygun(ozetUrl, depo, ekSunucular)) return null;
+  if (!adresUygun(apkUrl, depo, ekSunucular, eskiDepo: eskiDepo) || !adresUygun(ozetUrl, depo, ekSunucular, eskiDepo: eskiDepo)) return null;
   final sayfa = veri['html_url'];
+  // Taşımadan önce yeni adres 404 verir, taşımadan sonra GitHub eski adresi yönlendirir.
+  final yedekSayfaDepo = (eskiDepo != null && eskiDepo.isNotEmpty) ? eskiDepo : depo;
   return Yayin(
     surum: surum,
     apkUrl: apkUrl as String,
     apkBoyut: boyut,
     ozetUrl: ozetUrl as String,
-    sayfaUrl: adresUygun(sayfa, depo, ekSunucular) ? sayfa as String : 'https://github.com/$depo/releases',
+    sayfaUrl: adresUygun(sayfa, depo, ekSunucular, eskiDepo: eskiDepo) ? sayfa as String : 'https://github.com/$yedekSayfaDepo/releases',
   );
 }
 

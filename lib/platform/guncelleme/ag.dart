@@ -28,7 +28,8 @@ typedef SonYayinSonucu = (String, Yayin?, String?);
 
 class Ag {
   Ag({
-    this.depo = 'tungarix/habit-tracker-mobil',
+    this.depo = 'Aktenak/habit-tracker-mobil',
+    this.eskiDepo = 'tungarix/habit-tracker-mobil',
     this.surum = '',
     this.apiTaban = 'https://api.github.com',
     this.ekSunucular = const {},
@@ -36,6 +37,8 @@ class Ag {
   });
 
   final String depo;
+  // Taşımadan önce birincil depo henüz yoktur; 404'te eski depoya düşmek için tutulur.
+  final String? eskiDepo;
   final String surum;
   final String apiTaban;
 
@@ -49,7 +52,7 @@ class Ag {
     try {
       var adres = url;
       for (var i = 0; i <= _enFazlaYonlendirme; i++) {
-        if (!adresUygun(adres, depo, ekSunucular)) throw GuncellemeHatasi('adres_izinsiz', adres);
+        if (!adresUygun(adres, depo, ekSunucular, eskiDepo: eskiDepo)) throw GuncellemeHatasi('adres_izinsiz', adres);
         final istek = await istemci.getUrl(Uri.parse(adres)).timeout(zamanAsimi);
         istek.followRedirects = false;
         istek.headers.set(HttpHeaders.userAgentHeader, 'HabitTracker/$surum');
@@ -87,39 +90,45 @@ class Ag {
   /// Son sürümü sorar. 304 limit yemez (ETag'in amacı). Ağ/limit hatasında [GuncellemeHatasi].
   Future<SonYayinSonucu> sonYayin([String? etag]) async {
     final baslik = {'Accept': 'application/vnd.github+json', 'If-None-Match': ?etag};
-    final HttpClient istemci;
-    final HttpClientResponse yanit;
-    try {
-      (istemci, yanit) = await _ac('$apiTaban/repos/$depo/releases/latest', baslik);
-    } on Object catch (e) {
-      throw _agHatasi(e);
-    }
-    try {
-      switch (yanit.statusCode) {
-        case 304:
-          return ('degismedi', null, etag);
-        case 404:
-          return ('yok', null, null);
-        case 403 || 429:
-          throw GuncellemeHatasi('limit', 'HTTP ${yanit.statusCode}');
-        case != 200:
-          throw GuncellemeHatasi('ag_hatasi', 'HTTP ${yanit.statusCode}');
-      }
-      final ham = await _oku(yanit, _jsonSiniri);
-      final Object? veri;
+    // Taşımadan önce birincil depo 404 verir; yalnız bu durumda eski depo bir kez denenir.
+    final adaylar = [depo, if (eskiDepo != null && eskiDepo != depo) eskiDepo!];
+    for (var i = 0; i < adaylar.length; i++) {
+      final HttpClient istemci;
+      final HttpClientResponse yanit;
       try {
-        veri = jsonDecode(utf8.decode(ham));
-      } on FormatException {
-        throw const GuncellemeHatasi('bozuk_yanit', 'geçersiz JSON');
+        (istemci, yanit) = await _ac('$apiTaban/repos/${adaylar[i]}/releases/latest', baslik);
+      } on Object catch (e) {
+        throw _agHatasi(e);
       }
-      final yayin = yayinCoz(veri, depo, ekSunucular: ekSunucular);
-      final yeniEtag = yanit.headers.value(HttpHeaders.etagHeader);
-      return yayin == null ? ('yok', null, yeniEtag) : ('yeni', yayin, yeniEtag);
-    } on Object catch (e) {
-      throw _agHatasi(e);
-    } finally {
-      istemci.close(force: true);
+      try {
+        if (yanit.statusCode == 404 && i + 1 < adaylar.length) continue;
+        switch (yanit.statusCode) {
+          case 304:
+            return ('degismedi', null, etag);
+          case 404:
+            return ('yok', null, null);
+          case 403 || 429:
+            throw GuncellemeHatasi('limit', 'HTTP ${yanit.statusCode}');
+          case != 200:
+            throw GuncellemeHatasi('ag_hatasi', 'HTTP ${yanit.statusCode}');
+        }
+        final ham = await _oku(yanit, _jsonSiniri);
+        final Object? veri;
+        try {
+          veri = jsonDecode(utf8.decode(ham));
+        } on FormatException {
+          throw const GuncellemeHatasi('bozuk_yanit', 'geçersiz JSON');
+        }
+        final yayin = yayinCoz(veri, depo, ekSunucular: ekSunucular, eskiDepo: eskiDepo);
+        final yeniEtag = yanit.headers.value(HttpHeaders.etagHeader);
+        return yayin == null ? ('yok', null, yeniEtag) : ('yeni', yayin, yeniEtag);
+      } on Object catch (e) {
+        throw _agHatasi(e);
+      } finally {
+        istemci.close(force: true);
+      }
     }
+    return ('yok', null, null);
   }
 
   /// Küçük bir metin dosyası (SHA256SUMS.txt).
