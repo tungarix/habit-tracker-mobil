@@ -1,2 +1,2 @@
 /// App version. Must equal the `version:` line in pubspec.yaml (test/surum_test.dart checks).
-const String uygulamaSurumu = '0.1.6+7';
+const String uygulamaSurumu = '0.1.7+8';
